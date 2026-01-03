@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Bconnect</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body {
+  margin: 0;
+  background: #0b1220;
+  font-family: Arial, sans-serif;
+  color: white;
+}
+header {
+  background: #020617;
+  padding: 14px;
+  text-align: center;
+  font-size: 22px;
+  font-weight: bold;
+}
+#status {
+  text-align: center;
+  padding: 8px;
+  color: #38bdf8;
+}
+#connect {
+  margin: 10px auto;
+  display: block;
+  padding: 14px 40px;
+  border-radius: 30px;
+  border: none;
+  font-size: 18px;
+  background: #22c55e;
+  color: black;
+  cursor: pointer;
+}
+#videos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px,1fr));
+  gap: 8px;
+  padding: 10px;
+}
+video {
+  width: 100%;
+  background: black;
+  border-radius: 12px;
+}
+</style>
+</head>
+
+<body>
+
+<header>Bconnect</header>
+<div id="status">Connecting…</div>
+<button id="connect">CONNECT</button>
+
+<div id="videos">
+  <video id="localVideo" autoplay muted playsinline></video>
+</div>
+
+<audio id="beep" src="https://actions.google.com/sounds/v1/alarms/beep_short.ogg"></audio>
+
+<script>
+const ws = new WebSocket("wss://echo.websocket.events/");
+const id = Math.random().toString(36).slice(2);
+const peers = {};
+let localStream;
+
+const config = {
+  iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+};
+
+const statusDiv = document.getElementById("status");
+const beep = document.getElementById("beep");
+
+ws.onopen = () => {
+  statusDiv.innerText = "Online";
+  ws.send(JSON.stringify({ type: "join", id }));
+};
+
+ws.onmessage = async (msg) => {
+  const data = JSON.parse(msg.data);
+  if (data.id === id) return;
+
+  if (data.type === "connect") {
+    beep.play();
+    await startMedia();
+    createPeer(data.id, true);
+  }
+
+  if (data.type === "offer") {
+    await startMedia();
+    createPeer(data.id, false);
+    await peers[data.id].setRemoteDescription(data.offer);
+    const answer = await peers[data.id].createAnswer();
+    await peers[data.id].setLocalDescription(answer);
+    ws.send(JSON.stringify({ type: "answer", answer, id, to: data.id }));
+  }
+
+  if (data.type === "answer") {
+    await peers[data.id].setRemoteDescription(data.answer);
+  }
+
+  if (data.type === "candidate") {
+    peers[data.id]?.addIceCandidate(data.candidate);
+  }
+};
+
+async function startMedia() {
+  if (localStream) return;
+  localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+  document.getElementById("localVideo").srcObject = localStream;
+}
+
+function createPeer(peerId, initiator) {
+  const pc = new RTCPeerConnection(config);
+  peers[peerId] = pc;
+
+  localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+
+  pc.onicecandidate = e => {
+    if (e.candidate) {
+      ws.send(JSON.stringify({
+        type: "candidate",
+        candidate: e.candidate,
+        id,
+        to: peerId
+      }));
+    }
+  };
+
+  pc.ontrack = e => {
+    if (document.getElementById(peerId)) return;
+    const v = document.createElement("video");
+    v.id = peerId;
+    v.autoplay = true;
+    v.playsInline = true;
+    v.srcObject = e.streams[0];
+    document.getElementById("videos").appendChild(v);
+  };
+
+  if (initiator) {
+    pc.createOffer().then(o => {
+      pc.setLocalDescription(o);
+      ws.send(JSON.stringify({ type: "offer", offer: o, id, to: peerId }));
+    });
+  }
+}
+
+document.getElementById("connect").onclick = async () => {
+  beep.play();
+  await startMedia();
+  ws.send(JSON.stringify({ type: "connect", id }));
+};
+</script>
+
+</body>
+</html>
